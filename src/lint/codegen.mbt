@@ -163,7 +163,9 @@ fn emit_job_function_parallel(job : @ar.JobSpec, out : Array[String]) -> Unit {
         let first_row = m.rows[0]
         for key, value in first_row {
           out.push(
-            "  : \"$\u007bMATRIX_" + to_shell_var(key) + ":=" + value + "}\"",
+            "  : \"" +
+            shell_expand("MATRIX_" + to_shell_var(key) + ":=" + value) +
+            "\"",
           )
         }
       }
@@ -300,7 +302,13 @@ fn emit_helpers(out : Array[String]) -> Unit {
   out.push("gha_startsWith() { [[ \"$1\" == \"$2\"* ]]; }")
   out.push("gha_endsWith() { [[ \"$1\" == *\"$2\" ]]; }")
   out.push("gha_format() { local fmt=\"$1\"; shift; printf \"$fmt\" \"$@\"; }")
-  out.push("gha_join() { local IFS=\"$\u007b2:-,}\"; echo \"$\u007b1[*]}\"; }")
+  out.push(
+    "gha_join() { local IFS=\"" +
+    shell_expand("2:-,") +
+    "\"; echo \"" +
+    shell_expand("1[*]") +
+    "\"; }",
+  )
   out.push(
     "gha_toJSON() { jq -n --argjson v \"$(printenv | jq -Rs 'split(\"\\n\") | map(select(length > 0) | split(\"=\") | {(.[0]): (.[1:] | join(\"=\"))}) | add // {}')\" '$v'; }",
   )
@@ -309,10 +317,14 @@ fn emit_helpers(out : Array[String]) -> Unit {
     "gha_hashFiles() { cat \"$@\" 2>/dev/null | sha256sum | cut -d' ' -f1; }",
   )
   out.push(
-    "gha_success() { [ \"$\u007b_NEEDS_LAST_RESULT:-success}\" = \"success\" ]; }",
+    "gha_success() { [ \"" +
+    shell_expand("_NEEDS_LAST_RESULT:-success") +
+    "\" = \"success\" ]; }",
   )
   out.push(
-    "gha_failure() { [ \"$\u007b_NEEDS_LAST_RESULT:-success}\" = \"failure\" ]; }",
+    "gha_failure() { [ \"" +
+    shell_expand("_NEEDS_LAST_RESULT:-success") +
+    "\" = \"failure\" ]; }",
   )
   out.push("gha_always() { true; }")
   out.push("gha_cancelled() { false; }")
@@ -338,7 +350,9 @@ fn emit_job_function(job : @ar.JobSpec, out : Array[String]) -> Unit {
         let first_row = m.rows[0]
         for key, value in first_row {
           out.push(
-            "  : \"$\u007bMATRIX_" + to_shell_var(key) + ":=" + value + "}\"",
+            "  : \"" +
+            shell_expand("MATRIX_" + to_shell_var(key) + ":=" + value) +
+            "\"",
           )
         }
       }
@@ -633,7 +647,11 @@ fn emit_checkout(
       indent +
       "git clone" +
       depth +
-      " \"$\u007bGITHUB_SERVER_URL:-https://github.com}/$\u007bGITHUB_REPOSITORY}\" " +
+      " \"" +
+      shell_expand("GITHUB_SERVER_URL:-https://github.com") +
+      "/" +
+      shell_expand("GITHUB_REPOSITORY") +
+      "\" " +
       shell_quote(resolved_path),
     )
     if ref_val.length() > 0 {
@@ -736,7 +754,9 @@ fn emit_upload_artifact(
     out.push(indent + "# Upload artifact: " + artifact_name)
     out.push(
       indent +
-      "mkdir -p \"$\u007bACTRUN_ARTIFACT_DIR:-.artifacts}/" +
+      "mkdir -p \"" +
+      shell_expand("ACTRUN_ARTIFACT_DIR:-.artifacts") +
+      "/" +
       artifact_name +
       "\"",
     )
@@ -744,7 +764,9 @@ fn emit_upload_artifact(
       indent +
       "cp -r " +
       shell_quote(path) +
-      " \"$\u007bACTRUN_ARTIFACT_DIR:-.artifacts}/" +
+      " \"" +
+      shell_expand("ACTRUN_ARTIFACT_DIR:-.artifacts") +
+      "/" +
       artifact_name +
       "/\"",
     )
@@ -766,7 +788,9 @@ fn emit_download_artifact(
     out.push(indent + "# Download artifact: " + name)
     out.push(
       indent +
-      "cp -r \"$\u007bACTRUN_ARTIFACT_DIR:-.artifacts}/" +
+      "cp -r \"" +
+      shell_expand("ACTRUN_ARTIFACT_DIR:-.artifacts") +
+      "/" +
       name +
       "/.\" " +
       shell_quote(dest),
@@ -905,7 +929,7 @@ fn expr_to_shell_var(expr : String) -> String {
   if expr.contains("(") {
     return resolve_function_call(expr)
   }
-  "$\u007b" + expr + "}"
+  shell_expand(expr)
 }
 
 ///|
@@ -1052,7 +1076,7 @@ fn resolve_github_context(expr : String) -> String {
           String::unsafe_substring(expr, start=13, end=expr.length())
         "$(jq -r '" + jq_path + "' \"$GITHUB_EVENT_PATH\")"
       } else {
-        "$\u007b" + to_shell_var(expr) + "}"
+        shell_expand(to_shell_var(expr))
       }
   }
 }
@@ -1068,7 +1092,7 @@ fn resolve_step_ref(expr : String) -> String {
   } else if parts.length() >= 2 && parts[1] == "conclusion" {
     "$_STEP_" + to_shell_var(parts[0]) + "_CONCLUSION"
   } else {
-    "$\u007bsteps." + rest + "}"
+    shell_expand("steps." + rest)
   }
 }
 
@@ -1081,7 +1105,7 @@ fn resolve_needs_ref(expr : String) -> String {
   } else if parts.length() >= 2 && parts[1] == "result" {
     "$_NEEDS_" + to_shell_var(parts[0]) + "_RESULT"
   } else {
-    "$\u007bneeds." + rest + "}"
+    shell_expand("needs." + rest)
   }
 }
 
@@ -1196,6 +1220,19 @@ fn unwrap_expr_for_codegen(text : String) -> String {
 ///|
 fn get_with(values : Map[String, String], key : String) -> String {
   values.get(key).unwrap_or("")
+}
+
+///|
+/// Build a shell variable expansion `${name}`.
+/// Uses StringBuilder to prevent the JS backend from
+/// folding `$` + `{` into a template-literal interpolation.
+fn shell_expand(name : String) -> String {
+  let buf = StringBuilder::new()
+  buf.write_char('$')
+  buf.write_char('{')
+  buf.write_string(name)
+  buf.write_char('}')
+  buf.to_string()
 }
 
 ///|
